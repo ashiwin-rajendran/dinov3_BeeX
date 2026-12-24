@@ -1,0 +1,30 @@
+run_name: raw_imx477_352
+description: DINOv3 sees the colour frame, the student sees the same frame unprocessed to ikan's 10-bit IMX477 Bayer raw.
+notes: >-
+  image_dir needs the plain 1280x720 ISP frames (/ikan/front_cam/raw_h264_HD) from scripts/extract_bxlog_frames.py
+  on the .beex recordings; at 720p each Bayer plane is 640x360, so 352 is the largest image_size raw_bayer allows (the
+  CLAHE streams are not used: unprocessing cannot undo CLAHE). student_mean and student_std come from 300 frames of
+  2026-03-09-19-33-40 seabed_anomaly_inspection at --student-size 352. Run scripts/verify_unprocessing.py with
+  --student-size 352 on the extracted set, and again after any change to the sensor profile. The 512 RGB checkpoint
+  warm-starts a 352 student: MobileViT has no size-dependent weights.
+
+paths:
+  image_dir: /workspace/home/beex-dgx/DATASETS/RGB_FRAMES_IMX477_720P/train
+  weights: /workspace/home/beex-dgx/ML_VIT_TRAINING/vit_training/dinov3_BeeX/weights/dinov3_vitl16_pretrain_lvd1689m-8aa4cbdd.pth
+  dinov3_repo: /workspace/home/beex-dgx/ML_VIT_TRAINING/vit_training/dinov3_BeeX/dinov3/
+  checkpoint_dir: checkpoints_raw_imx477_352
+  init_from: /workspace/home/beex-dgx/ML_VIT_TRAINING/vit_training/dinov3_BeeX/dinov3_distill_training/checkpoints_RGB_512_from_448/student_mobilevit_2M_Dinov3_based_epoch0002.pth
+  resume_from: ""
+
+training:
+  image_size: 352
+  batch_size: 96
+  epochs: 20
+  lr: 0.0001
+  checkpoint_every: 1
+
+input:
+  input_mode: raw_bayer
+  sensor_profile: imx477
+  student_mean: [0.2085, 0.4004, 0.4003, 0.3365]
+  student_std: [0.0437, 0.0682, 0.0682, 0.0695]
