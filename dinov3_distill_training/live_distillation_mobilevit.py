@@ -31,6 +31,7 @@ from torchvision import transforms
 from PIL import Image
 from pathlib import Path
 from tqdm import tqdm
+from dataclasses import asdict
 import argparse
 import csv
 import json
@@ -61,6 +62,13 @@ if str(VIT_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(VIT_SCRIPTS_DIR))
 
 from mobilevit_distill import mobilevit_s_distill, MobileViT, count_parameters
+from raw_unprocessing import (
+    camera_to_raw,
+    load_profile,
+    rgb_to_camera,
+    sample_isp,
+    student_planes,
+)
 from sonar_feature_engineering import make_sonar_features
 import torchvision.transforms.functional as TF
 
@@ -71,7 +79,11 @@ STUDENT_MEAN = (0.4743, 0.5000, 0.4715)
 STUDENT_STD = (0.1319, 0.1335, 0.1367)
 SONAR_FEATURE_MEAN = (0.091898, 0.132347, 0.114527)
 SONAR_FEATURE_STD = (0.172297, 0.202109, 0.186716)
+SQUARE_VIEW = 1024
+FIRST_CONV = "conv1.0.weight"
 RGB_PREPROCESSING_CONTRACT = "dinov3_imagenet_teacher__beex_student_v1"
+UNMASKED_INPUT_MODES = {"rgb", "raw_bayer"}
+STUDENT_CHANNELS = {"fls_grayscale": 1, "raw_bayer": 4}
 FLS_PREPROCESSING_CONTRACT = "dinov3_imagenet_teacher__fls_sonar_greyscale_centercrop_jpeg_v1"
 
 DEFAULT_RUN_CONFIG = {
@@ -89,6 +101,7 @@ DEFAULT_RUN_CONFIG = {
     "input_mode": "rgb",
     "student_mean": None,
     "student_std": None,
+    "sensor_profile": "",
     "sonar_middle_channel": "wavelet_low",
     "sonar_third_channel": "sobel_edge",
     "sonar_wavelet": "haar",
@@ -155,18 +168,15 @@ CONFIG_GROUP_KEYS = {
 # 1.  Dataset
 # ---------------------------------------------------------------------------
 
-def parse_triplet(value, name: str) -> tuple:
+def parse_channel_stats(value, name: str, channels: int = 3) -> tuple:
     if value is None or value == "":
         return None
-    if isinstance(value, (list, tuple)):
-        parts = [float(part) for part in value]
-        if len(parts) != 3:
-            raise ValueError(f"{name} must contain three values, got: {value}")
-        return tuple(parts)
-    parts = [float(part.strip()) for part in value.split(",") if part.strip()]
-    if len(parts) != 3:
-        raise ValueError(f"{name} must contain three comma-separated numbers, got: {value}")
-    return tuple(parts)
+    if isinstance(value, str):
+        value = [part.strip() for part in value.split(",") if part.strip()]
+    parts = tuple(float(part) for part in value)
+    if len(parts) != channels:
+        raise ValueError(f"{name} must contain {channels} values, got: {value}")
+    return parts
 
 
 def normalise_config_key(key: str) -> str:
@@ -304,9 +314,16 @@ def preprocessing_contract(
     sonar_occupancy_threshold: int,
     sonar_local_contrast_blur: int,
     sonar_edge_blur: int,
+    sensor_profile=None,
 ) -> str:
     if input_mode == "rgb":
         return RGB_PREPROCESSING_CONTRACT
+    if input_mode == "raw_bayer":
+        return (
+            f"dinov3_imagenet_teacher__raw_bayer_sqrt_v1__{sensor_profile.sensor}_{sensor_profile.fingerprint()}"
+            f"__mean_{'_'.join(f'{v:.6f}' for v in student_mean)}"
+            f"__std_{'_'.join(f'{v:.6f}' for v in student_std)}"
+        )
     if input_mode == "fls_grayscale":
         return FLS_PREPROCESSING_CONTRACT
     mean_key = "_".join(f"{v:.6f}" for v in student_mean)
@@ -336,7 +353,7 @@ def spatial_mask_contract(
     close_kernel: int,
     min_coverage: float,
 ) -> str:
-    if input_mode == "rgb" or mask_mode == "none":
+    if input_mode in UNMASKED_INPUT_MODES or mask_mode == "none":
         return "all_grid_cells_v1"
     return (
         f"sonar_support_mask_v1__mode_{mask_mode}"
@@ -402,7 +419,9 @@ class LiveAugmentationDataset(Dataset):
         sonar_mask_mode: str = "support_hull",
         sonar_mask_threshold: int = 3,
         sonar_mask_close_kernel: int = 21,
+        sensor_profile=None,
     ):
+        self.sensor_profile = sensor_profile
         self.directory = Path(image_dir)
         self.image_size = int(image_size)
         self.input_mode = input_mode
@@ -434,6 +453,8 @@ class LiveAugmentationDataset(Dataset):
         image = Image.open(self.image_paths[idx])
         if self.input_mode == "rgb":
             return self.transform(image.convert("RGB"))
+        if self.input_mode == "raw_bayer":
+            return self._raw_bayer_views(image.convert("RGB"), self.image_paths[idx])
         if self.input_mode == "fls_grayscale":
             gray = self._center_square(image.convert("L"))
             gray = TF.resize(
@@ -498,6 +519,30 @@ class LiveAugmentationDataset(Dataset):
         student_image = torch.from_numpy(student_features).permute(2, 0, 1).float()
         support = self._support_tensor(gray_np)
         return teacher_image, student_image, support
+
+    def _raw_bayer_views(self, image: Image.Image, path: Path) -> tuple:
+        """One crop of a full-size frame: colour for the teacher, unprocessed Bayer planes for the student."""
+        pixels = TF.pil_to_tensor(image)
+        height, width = pixels.shape[1:]
+        if min(height, width) < 2 * self.image_size:
+            raise ValueError(
+                f"{path} is {width}x{height}; raw_bayer needs frames of at least {2 * self.image_size} pixels a side, "
+                "because each Bayer plane has half the frame's size"
+            )
+        square = torch.empty(1, SQUARE_VIEW, SQUARE_VIEW)
+        top, left, crop_height, crop_width = transforms.RandomResizedCrop.get_params(
+            square, scale=(0.8, 1.0), ratio=(3.0 / 4.0, 4.0 / 3.0)
+        )
+        rows, columns = height / SQUARE_VIEW, width / SQUARE_VIEW
+        top, left = int(top * rows), int(left * columns)
+        crop_height, crop_width = int(crop_height * rows) // 2 * 2, int(crop_width * columns) // 2 * 2
+        view = pixels[:, top:top + crop_height, left:left + crop_width]
+        if torch.rand(1).item() < 0.5:
+            view = view.flip(-1)
+        teacher_image = TF.resize(view.float() / 255.0, [self.image_size, self.image_size], antialias=True)
+        isp = sample_isp(self.sensor_profile)
+        raw = camera_to_raw(rgb_to_camera(view, self.sensor_profile, isp), self.sensor_profile, isp)
+        return teacher_image.clamp(0.0, 1.0), student_planes(raw, self.sensor_profile, self.image_size)
 
     def _support_tensor(self, gray: np.ndarray) -> torch.Tensor:
         if self.sonar_mask_mode == "none":
@@ -668,6 +713,7 @@ def save_torchscript_checkpoint(
     optimizer=None,
     scheduler=None,
     scaler=None,
+    sensor_profile=None,
 ) -> None:
     """
     Saves two artefacts per checkpoint:
@@ -722,6 +768,14 @@ def save_torchscript_checkpoint(
     elif input_mode == "fls_features":
         model_type = "mobilevit_distill_fls_sonar_features"
         student_normalization = {"mean": student_mean, "std": student_std}
+    elif input_mode == "raw_bayer":
+        model_type = "mobilevit_distill_raw_bayer"
+        student_normalization = {
+            "formula": "planes R, G of red rows, G of blue rows, B; "
+                       "sqrt((raw - black_level) / (white_level - black_level)), then mean and std",
+            "mean": student_mean,
+            "std": student_std,
+        }
     else:
         model_type = "mobilevit_distill"
         student_normalization = {"mean": student_mean, "std": student_std}
@@ -748,7 +802,7 @@ def save_torchscript_checkpoint(
             sonar_mask_min_coverage,
         ),
         "spatial_mask_config": {
-            "mode": sonar_mask_mode if input_mode != "rgb" else "none",
+            "mode": sonar_mask_mode if input_mode not in UNMASKED_INPUT_MODES else "none",
             "threshold": int(sonar_mask_threshold),
             "close_kernel": int(sonar_mask_close_kernel),
             "min_grid_coverage": float(sonar_mask_min_coverage),
@@ -764,6 +818,7 @@ def save_torchscript_checkpoint(
             "local_contrast_blur": int(sonar_local_contrast_blur),
             "edge_blur": int(sonar_edge_blur),
         },
+        "sensor_profile": asdict(sensor_profile) if sensor_profile is not None else None,
         "auxiliary_loss_config": {
             "lambda_sigreg": float(lambda_sigreg),
             "sigreg_max_tokens": int(sigreg_max_tokens),
@@ -868,6 +923,16 @@ def load_distill_checkpoint(
     )
 
 
+def adapt_first_conv(state_dict: dict, in_channels: int) -> dict:
+    """Let RGB weights start a Bayer student: each green plane gets half of the green weights."""
+    weight = state_dict[FIRST_CONV]
+    if in_channels != STUDENT_CHANNELS["raw_bayer"] or weight.shape[1] != 3:
+        return state_dict
+    red, green, blue = weight.unbind(dim=1)
+    print("[Init] RGB first layer spread over the four Bayer planes")
+    return {**state_dict, FIRST_CONV: torch.stack([red, green / 2, green / 2, blue], dim=1)}
+
+
 def load_initial_student_weights(
     ckpt_path: str,
     student: MobileViT,
@@ -889,6 +954,7 @@ def load_initial_student_weights(
         source_contract = "raw-model-state"
         source_mask_contract = "unknown"
 
+    state_dict = adapt_first_conv(state_dict, student.input_channels)
     student.load_state_dict(state_dict, strict=True)
     print(f"[Init] Warm-started student weights: {ckpt_path}")
     print(f"       Source epoch: {source_epoch}")
@@ -932,6 +998,7 @@ def live_distillation(
     sigreg_warmup_epochs: int = 0,
     config_path: str = "",
     run_config: dict = None,
+    sensor_profile: str = "",
 ) -> None:
 
     image_size = int(image_size)
@@ -977,8 +1044,15 @@ def live_distillation(
     if not Path(dinov3_repo).is_dir():
         raise FileNotFoundError(f"DINOv3 repo not found: {dinov3_repo}")
     expected_grid = image_size // 16
-    if input_mode not in {"rgb", "sonar_features", "fls_grayscale", "fls_features"}:
-        raise ValueError("--input-mode must be 'rgb', 'sonar_features', 'fls_grayscale', or 'fls_features'")
+    if input_mode not in {"rgb", "raw_bayer", "sonar_features", "fls_grayscale", "fls_features"}:
+        raise ValueError(
+            "--input-mode must be 'rgb', 'raw_bayer', 'sonar_features', 'fls_grayscale', or 'fls_features'"
+        )
+    if (input_mode == "raw_bayer") != bool(sensor_profile):
+        raise ValueError("sensor_profile must be set for input_mode raw_bayer, and only for it")
+    profile = load_profile(sensor_profile) if sensor_profile else None
+    if input_mode == "raw_bayer" and (student_mean is None or student_std is None):
+        raise ValueError("raw_bayer needs student_mean and student_std: scripts/verify_unprocessing.py prints them")
     using_default_student_stats = student_mean is None or student_std is None
     if input_mode == "fls_grayscale":
         student_mean = (0.0,)
@@ -997,6 +1071,7 @@ def live_distillation(
         sonar_occupancy_threshold=sonar_occupancy_threshold,
         sonar_local_contrast_blur=sonar_local_contrast_blur,
         sonar_edge_blur=sonar_edge_blur,
+        sensor_profile=profile,
     )
     run_mask_contract = spatial_mask_contract(
         input_mode,
@@ -1021,6 +1096,7 @@ def live_distillation(
         "input_mode": input_mode,
         "student_mean": student_mean,
         "student_std": student_std,
+        "sensor_profile": sensor_profile,
         "sonar_middle_channel": sonar_middle_channel,
         "sonar_third_channel": sonar_third_channel,
         "sonar_wavelet": sonar_wavelet,
@@ -1060,13 +1136,16 @@ def live_distillation(
         print("  Student norm: uint8/127.5 - 1.0")
     else:
         print(f"  Student norm mean={student_mean} std={student_std}")
+    if profile is not None:
+        print(f"  Sensor profile: {profile.sensor} {profile.bit_depth}-bit {profile.cfa} ({profile.fingerprint()})")
+        print(f"  [WARN] Values without a source in this profile: {', '.join(profile.unverified()) or 'none'}")
     if lambda_sigreg > 0.0:
         print(
             f"  Aux SIGReg: ENABLED  "
             f"(lambda={lambda_sigreg:g}, max_tokens={sigreg_max_tokens}, "
             f"projections={sigreg_projections}, warmup_epochs={sigreg_warmup_epochs})"
         )
-    if input_mode != "rgb":
+    if input_mode not in UNMASKED_INPUT_MODES:
         print(
             f"  Spatial mask: mode={sonar_mask_mode} threshold={sonar_mask_threshold} "
             f"close={sonar_mask_close_kernel} min_grid_coverage={sonar_mask_min_coverage:g}"
@@ -1106,7 +1185,7 @@ def live_distillation(
     # forward_distill(x) output: [B, G, G, 1024]  L2-normalised           #
     # ------------------------------------------------------------------ #
     print("Loading Student Model (MobileViT-S, distillation variant) ...")
-    student_in_channels = 1 if input_mode == "fls_grayscale" else 3
+    student_in_channels = STUDENT_CHANNELS.get(input_mode, 3)
     student = mobilevit_s_distill(
         image_size=(image_size, image_size),
         in_channels=student_in_channels,
@@ -1132,6 +1211,7 @@ def live_distillation(
         sonar_mask_mode=sonar_mask_mode,
         sonar_mask_threshold=sonar_mask_threshold,
         sonar_mask_close_kernel=sonar_mask_close_kernel,
+        sensor_profile=profile,
     )
     if len(dataset) == 0:
         raise FileNotFoundError(f"No images found under {image_dir}")
@@ -1216,6 +1296,9 @@ def live_distillation(
                 teacher_input = teacher_input.to(device)
                 student_input = student_input.to(device)
                 pixel_valid_mask = pixel_valid_mask.to(device)
+            elif input_mode == "raw_bayer":
+                teacher_input, student_input = (part.to(device) for part in batch)
+                pixel_valid_mask = None
             else:
                 teacher_input = batch.to(device)
                 student_input = teacher_input
@@ -1365,7 +1448,7 @@ def live_distillation(
         avg_valid_patch_fraction = running_valid_patch_fraction / len(dataloader)
         epoch_seconds = time.time() - epoch_start_time
         print(f"Epoch {epoch} Complete — Avg Loss: {avg_loss:.4f}")
-        if input_mode != "rgb":
+        if input_mode not in UNMASKED_INPUT_MODES:
             print(f"  Valid sonar patches: {avg_valid_patch_fraction * 100:.2f}%")
         if lambda_sigreg > 0.0:
             print(
@@ -1421,6 +1504,7 @@ def live_distillation(
                 optimizer=optimizer,
                 scheduler=scheduler,
                 scaler=scaler,
+                sensor_profile=profile,
             )
             student.to(device)
 
@@ -1456,6 +1540,7 @@ def live_distillation(
         optimizer=optimizer,
         scheduler=scheduler,
         scaler=scaler,
+        sensor_profile=profile,
     )
     final_path = Path(checkpoint_dir) / "distilled_student_mobilevit_1024d_2M_dinov3.pth"
     torch.save(student.state_dict(), str(final_path))
@@ -1486,12 +1571,14 @@ if __name__ == "__main__":
                         help="Local facebookresearch/dinov3 repository path used by torch.hub.load.")
     parser.add_argument("--image-size", type=int, default=None,
                         help="Square crop size. Must be divisible by 16. Use 512 for 32x32 features.")
-    parser.add_argument("--input-mode", choices=["rgb", "sonar_features", "fls_grayscale", "fls_features"], default=None,
-                        help="rgb keeps the camera pipeline; sonar_features uses engineered bounded-mosaic channels; fls_grayscale uses one-channel FLS sonar; fls_features uses engineered FLS channels.")
+    parser.add_argument("--input-mode", choices=["rgb", "raw_bayer", "sonar_features", "fls_grayscale", "fls_features"], default=None,
+                        help="rgb keeps the camera pipeline; raw_bayer gives the teacher colour and the student unprocessed Bayer planes; sonar_features uses engineered bounded-mosaic channels; fls_grayscale uses one-channel FLS sonar; fls_features uses engineered FLS channels.")
     parser.add_argument("--student-mean", default=None,
                         help="Comma-separated student channel mean. Defaults to BeeX RGB or sonar-feature stats by input mode.")
     parser.add_argument("--student-std", default=None,
                         help="Comma-separated student channel std. Defaults to BeeX RGB or sonar-feature stats by input mode.")
+    parser.add_argument("--sensor-profile", default=None,
+                        help="raw_bayer only: a name in scripts/sensor_profiles, or a path to a profile YAML.")
     parser.add_argument("--sonar-middle-channel",
                         choices=["clahe", "occupancy", "inverse_occupancy", "wavelet_low", "wavelet_high", "local_contrast"],
                         default=None)
@@ -1544,8 +1631,9 @@ if __name__ == "__main__":
     if run_metadata:
         run_config["_metadata"] = run_metadata
 
-    student_mean = parse_triplet(run_config.get("student_mean"), "--student-mean")
-    student_std = parse_triplet(run_config.get("student_std"), "--student-std")
+    stats_channels = STUDENT_CHANNELS["raw_bayer"] if run_config["input_mode"] == "raw_bayer" else 3
+    student_mean = parse_channel_stats(run_config.get("student_mean"), "--student-mean", stats_channels)
+    student_std = parse_channel_stats(run_config.get("student_std"), "--student-std", stats_channels)
     run_config["student_mean"] = student_mean
     run_config["student_std"] = student_std
 
@@ -1580,4 +1668,5 @@ if __name__ == "__main__":
         sigreg_warmup_epochs=run_config["sigreg_warmup_epochs"],
         config_path=args.config,
         run_config=run_config,
+        sensor_profile=run_config["sensor_profile"],
     )

@@ -1,0 +1,27 @@
+run_name: raw_imx678_512
+description: DINOv3 sees the colour frame, the student sees the same frame unprocessed to alpha's 12-bit Bayer raw.
+notes: >-
+  image_dir needs full-size (1920x1080) frames from scripts/extract_bxlog_frames.py; the 512x512 CLAHE set is refused.
+  student_mean and student_std come from 84 frames, one per bag of 2026-11-10 to 2026-12-21. Run
+  scripts/verify_unprocessing.py on the extracted set, and again after any change to the sensor profile.
+
+paths:
+  image_dir: /workspace/home/beex-dgx/DATASETS/RGB_FRAMES_1080P/train
+  weights: /workspace/home/beex-dgx/ML_VIT_TRAINING/vit_training/dinov3_BeeX/weights/dinov3_vitl16_pretrain_lvd1689m-8aa4cbdd.pth
+  dinov3_repo: /workspace/home/beex-dgx/ML_VIT_TRAINING/vit_training/dinov3_BeeX/dinov3/
+  checkpoint_dir: checkpoints_raw_imx678_512
+  init_from: /workspace/home/beex-dgx/ML_VIT_TRAINING/vit_training/dinov3_BeeX/dinov3_distill_training/checkpoints_RGB_512_from_448/student_mobilevit_2M_Dinov3_based_epoch0002.pth
+  resume_from: ""
+
+training:
+  image_size: 512
+  batch_size: 96
+  epochs: 20
+  lr: 0.0001
+  checkpoint_every: 1
+
+input:
+  input_mode: raw_bayer
+  sensor_profile: imx678
+  student_mean: [0.1777, 0.3589, 0.3589, 0.2360]
+  student_std: [0.0481, 0.0626, 0.0626, 0.0583]
