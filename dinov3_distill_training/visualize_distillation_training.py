@@ -22,6 +22,7 @@ import matplotlib
 import numpy as np
 import torch
 import torch.nn.functional as F
+import torchvision.transforms.functional as TF
 from PIL import Image, ImageOps
 
 try:
@@ -40,6 +41,7 @@ from live_distillation_mobilevit import (
     make_sonar_features,
     mobilevit_s_distill,
 )
+from raw_unprocessing import SensorProfile, camera_to_raw, rgb_to_camera, sample_isp, student_planes
 
 
 CHECKPOINT_PATTERN = "student_mobilevit_2M_Dinov3_based_epoch*.pth"
@@ -145,6 +147,21 @@ def normalize(tensor: torch.Tensor, mean, std) -> torch.Tensor:
     return (tensor - mean_t) / std_t
 
 
+def raw_bayer_views(image: Image.Image, profile: SensorProfile, image_size: int, seed: int) -> tuple:
+    """The whole frame as training sees it at full scale, unflipped: colour [3, S, S] for the teacher and
+    Bayer planes [4, S, S] (before mean and std) for the student, from one ISP and noise draw fixed by seed."""
+    pixels = TF.pil_to_tensor(image.convert("RGB"))
+    height, width = pixels.shape[1:]
+    if min(height, width) < 2 * image_size:
+        raise ValueError(f"Frame is {width}x{height}; raw_bayer needs at least {2 * image_size} pixels a side")
+    view = pixels[:, :height // 2 * 2, :width // 2 * 2]
+    teacher = TF.resize(view.float() / 255.0, [image_size, image_size], antialias=True).clamp(0.0, 1.0)
+    rng = torch.Generator().manual_seed(int(seed))
+    isp = sample_isp(profile, rng)
+    raw = camera_to_raw(rgb_to_camera(view, profile, isp), profile, isp, rng)
+    return teacher, student_planes(raw, profile, image_size)
+
+
 def to_u8(image01: np.ndarray) -> np.ndarray:
     return np.uint8(np.clip(image01 * 255.0, 0.0, 255.0))
 
@@ -214,6 +231,17 @@ def prepare_probe(image_path: Path, ckpt: dict, args: argparse.Namespace) -> dic
         display = np.asarray(geometry)
         support = np.ones((image_size, image_size), dtype=bool)
         panels.append(("student input: RGB", display))
+    elif input_mode == "raw_bayer":
+        profile = SensorProfile(**ckpt["sensor_profile"])
+        teacher_raw, student_raw = raw_bayer_views(source, profile, image_size, args.seed)
+        display = to_u8(teacher_raw.permute(1, 2, 0).numpy())
+        support = np.ones((image_size, image_size), dtype=bool)
+        planes = student_raw.numpy()
+        panels.extend([
+            ("student input: R plane (sqrt)", to_u8(planes[0])),
+            ("student input: Gr plane (sqrt)", to_u8(planes[1])),
+            ("student input: B plane (sqrt)", to_u8(planes[3])),
+        ])
     elif input_mode == "fls_grayscale":
         geometry = center_square(source.convert("L"))
         geometry = fixed_square(geometry, image_size)
