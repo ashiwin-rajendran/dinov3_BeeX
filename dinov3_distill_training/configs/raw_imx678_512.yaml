@@ -1,7 +1,7 @@
 run_name: raw_imx678_512
 description: DINOv3 sees the colour frame, the student sees the same frame unprocessed to alpha's 12-bit Bayer raw.
 notes: >-
-  image_dir needs full-size (1920x1080) frames from scripts/extract_bxlog_frames.py; the 512x512 CLAHE set is refused.
+  image_dir needs plain frames from scripts/extract_bxlog_frames.py (not the CLAHE set), resized to frame_size first.
   student_mean and student_std come from 84 frames, one per bag of 2026-11-10 to 2026-12-21. Run
   scripts/verify_unprocessing.py on the extracted set, and again after any change to the sensor profile.
 

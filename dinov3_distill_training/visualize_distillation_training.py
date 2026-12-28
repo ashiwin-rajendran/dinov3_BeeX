@@ -41,7 +41,7 @@ from live_distillation_mobilevit import (
     make_sonar_features,
     mobilevit_s_distill,
 )
-from raw_unprocessing import SensorProfile, camera_to_raw, rgb_to_camera, sample_isp, student_planes
+from raw_unprocessing import SensorProfile, camera_to_raw, rgb_to_camera, sample_isp, standard_frame, student_planes
 
 
 CHECKPOINT_PATTERN = "student_mobilevit_2M_Dinov3_based_epoch*.pth"
@@ -148,13 +148,14 @@ def normalize(tensor: torch.Tensor, mean, std) -> torch.Tensor:
 
 
 def raw_bayer_views(image: Image.Image, profile: SensorProfile, image_size: int, seed: int) -> tuple:
-    """The whole frame as training sees it at full scale, unflipped: colour [3, S, S] for the teacher and
-    Bayer planes [4, S, S] (before mean and std) for the student, from one ISP and noise draw fixed by seed."""
-    pixels = TF.pil_to_tensor(image.convert("RGB"))
-    height, width = pixels.shape[1:]
+    """The whole frame at the sensor's frame_size as training sees it at full scale, unflipped: colour [3, S, S] for
+    the teacher and Bayer planes [4, S, S] (before mean and std) for the student, from one ISP and noise draw fixed by
+    seed."""
+    view = standard_frame(TF.pil_to_tensor(image.convert("RGB")), profile)
+    height, width = view.shape[1:]
     if min(height, width) < 2 * image_size:
-        raise ValueError(f"Frame is {width}x{height}; raw_bayer needs at least {2 * image_size} pixels a side")
-    view = pixels[:, :height // 2 * 2, :width // 2 * 2]
+        raise ValueError(f"Frame is {width}x{height} at the sensor's frame_size; raw_bayer needs at least "
+                         f"{2 * image_size} pixels a side")
     teacher = TF.resize(view.float() / 255.0, [image_size, image_size], antialias=True).clamp(0.0, 1.0)
     rng = torch.Generator().manual_seed(int(seed))
     isp = sample_isp(profile, rng)

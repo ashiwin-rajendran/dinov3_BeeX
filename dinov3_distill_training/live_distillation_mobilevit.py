@@ -67,6 +67,7 @@ from raw_unprocessing import (
     load_profile,
     rgb_to_camera,
     sample_isp,
+    standard_frame,
     student_planes,
 )
 from sonar_feature_engineering import make_sonar_features
@@ -521,13 +522,14 @@ class LiveAugmentationDataset(Dataset):
         return teacher_image, student_image, support
 
     def _raw_bayer_views(self, image: Image.Image, path: Path) -> tuple:
-        """One crop of a full-size frame: colour for the teacher, unprocessed Bayer planes for the student."""
-        pixels = TF.pil_to_tensor(image)
+        """One crop of the frame at the sensor's frame_size: colour for the teacher, unprocessed Bayer planes for the
+        student."""
+        pixels = standard_frame(TF.pil_to_tensor(image), self.sensor_profile)
         height, width = pixels.shape[1:]
         if min(height, width) < 2 * self.image_size:
             raise ValueError(
-                f"{path} is {width}x{height}; raw_bayer needs frames of at least {2 * self.image_size} pixels a side, "
-                "because each Bayer plane has half the frame's size"
+                f"{path} is {width}x{height} at the sensor's frame_size; raw_bayer needs frames of at least "
+                f"{2 * self.image_size} pixels a side, because each Bayer plane has half the frame's size"
             )
         square = torch.empty(1, SQUARE_VIEW, SQUARE_VIEW)
         top, left, crop_height, crop_width = transforms.RandomResizedCrop.get_params(

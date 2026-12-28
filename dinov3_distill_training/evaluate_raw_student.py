@@ -18,6 +18,7 @@ import argparse
 import csv
 import json
 import math
+from dataclasses import replace
 from pathlib import Path
 
 import matplotlib
@@ -58,7 +59,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--visuals", type=int, default=8, help="Evenly spaced frames drawn as comparison figures")
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--device", default="", help="Default: cuda when available, otherwise cpu")
-    return parser.parse_args()
+    parser.add_argument("--frame-size", type=int, nargs=2, metavar=("WIDTH", "HEIGHT"),
+                        help="For a checkpoint saved without a frame_size: resize every frame to this first")
+    args = parser.parse_args()
+    if args.frame_size and not all(value > 0 and value % 2 == 0 for value in args.frame_size):
+        parser.error("--frame-size needs two even positive numbers")
+    return args
 
 
 class HeldOutFrames(Dataset):
@@ -169,6 +175,11 @@ def main():
 
     raw_model, raw_ckpt, (raw_mean, raw_std) = load_student(checkpoint, "raw_bayer", 0, device)
     image_size = int(raw_ckpt["train_img_size"])
+    profile = SensorProfile(**raw_ckpt["sensor_profile"])
+    if args.frame_size:
+        if profile.frame_size is not None and list(args.frame_size) != list(profile.frame_size):
+            raise ValueError(f"{checkpoint} was trained at frame_size {profile.frame_size}; drop --frame-size")
+        profile = replace(profile, frame_size=list(args.frame_size))
     students = {"raw": (raw_model, raw_mean, raw_std)}
     if args.rgb_checkpoint:
         rgb_model, _, (rgb_mean, rgb_std) = load_student(
@@ -178,7 +189,6 @@ def main():
                            Path(args.teacher_weights).expanduser().resolve(), device)
 
     paths = frame_paths(image_dir, args.max_images)
-    profile = SensorProfile(**raw_ckpt["sensor_profile"])
     print(f"Device {device}; {len(paths)} frames at {image_size}; sensor {profile.sensor} ({profile.fingerprint()})")
     count = min(args.visuals, len(paths))
     drawn = set(np.linspace(0, len(paths) - 1, count).round().astype(int).tolist()) if count > 0 else set()

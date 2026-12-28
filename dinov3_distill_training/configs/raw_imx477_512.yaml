@@ -1,8 +1,8 @@
 run_name: raw_imx477_512
 description: DINOv3 sees the colour frame, the student sees the same frame unprocessed to the IMX477's 10-bit Bayer raw.
 notes: >-
-  image_dir needs the plain 1920x1080 H.264 frames of camera.front_cam.highres from scripts/extract_bxlog_frames.py on
-  the IMX477 .bxlog recordings (each Bayer plane is 960x540, enough for 512; 720p .beex frames need raw_imx477_352).
+  image_dir needs the plain (not CLAHE) frames from scripts/extract_bxlog_frames.py, of .bxlog or .beex recordings of
+  any size: each is resized to the profile's frame_size of 1920x1080 first (each Bayer plane is 960x540, enough for 512).
   student_mean and student_std come from 400 of the 21759 train frames of the nine 2026-12-18 recordings
   (mission_workflow_3 held out as val), from scripts/verify_unprocessing.py --sensor imx477 --student-size 512, which
   passed (PSNR min 34.5 dB, median 43.4 dB). Run it again after adding recordings or changing the sensor profile.

@@ -35,9 +35,9 @@ def write_frame(path, pixels):
     Image.fromarray(pixels).save(path)
 
 
-def dataset(folder, image_size=64):
-    return trainer.LiveAugmentationDataset(
-        str(folder), image_size=image_size, input_mode="raw_bayer", sensor_profile=trainer.load_profile("imx678"))
+def dataset(folder, image_size=64, profile=None):
+    return trainer.LiveAugmentationDataset(str(folder), image_size=image_size, input_mode="raw_bayer",
+                                           sensor_profile=profile or trainer.load_profile("imx678"))
 
 
 class RawBayerModeTest(unittest.TestCase):
@@ -66,10 +66,25 @@ class RawBayerModeTest(unittest.TestCase):
             red, green_red, green_blue, blue = dataset(self.folder / "frames")[0][1].mean(dim=(1, 2))
             self.assertGreater(red.item(), 1.5 * max(green_red.item(), green_blue.item(), blue.item()))
 
-    def test_frames_too_small_for_real_bayer_planes_are_refused(self):
-        write_frame(self.folder / "frames/small.png", np.zeros((512, 512, 3), dtype=np.uint8))
+    def test_a_frame_size_too_small_for_real_bayer_planes_is_refused(self):
+        write_frame(self.folder / "frames/small.png", np.zeros((1080, 1920, 3), dtype=np.uint8))
+        small = replace(trainer.load_profile("imx678"), frame_size=[1280, 720])
         with self.assertRaisesRegex(ValueError, "at least 1024"):
-            dataset(self.folder / "frames", image_size=512)[0]
+            dataset(self.folder / "frames", image_size=512, profile=small)[0]
+
+    def test_every_frame_size_gives_the_same_student_input(self):
+        rng = np.random.default_rng(0)
+        coarse = Image.fromarray(rng.integers(20, 200, (9, 16, 3), dtype=np.uint8))
+        for name, size in (("720p", (1280, 720)), ("1080p", (1920, 1080)), ("small", (400, 300))):
+            write_frame(self.folder / name / "a.png", np.asarray(coarse.resize(size, Image.BILINEAR)))
+        profile = replace(trainer.load_profile("imx678"), frame_size=[640, 360])
+        views = {}
+        for name in ("720p", "1080p", "small"):
+            torch.manual_seed(5)
+            views[name] = dataset(self.folder / name, profile=profile)[0][1]
+        for name in ("720p", "small"):
+            pair = torch.stack([views[name].flatten(), views["1080p"].flatten()])
+            self.assertGreater(torch.corrcoef(pair)[0, 1].item(), 0.95, name)
 
     def test_rgb_weights_give_the_same_first_layer_on_equal_greens(self):
         colour = trainer.mobilevit_s_distill(image_size=(64, 64), in_channels=3)
