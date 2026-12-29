@@ -52,7 +52,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--image-dir", required=True, help="Held-out frames; searched recursively for jpg and png")
     parser.add_argument("--teacher-weights", required=True)
     parser.add_argument("--dinov3-repo", required=True)
-    parser.add_argument("--output-dir", default="", help="Default: CHECKPOINT_DIR/val_eval/IMAGE_DIR_NAME")
+    parser.add_argument("--output-dir", default="", help="Default: CHECKPOINT_DIR/val_eval/PARENT_NAME_IMAGE_DIR_NAME")
     parser.add_argument("--max-images", type=int, default=0, help="0 scores every frame; else an evenly spaced subset")
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--num-workers", type=int, default=8)
@@ -168,7 +168,7 @@ def main():
     checkpoint = Path(args.checkpoint).expanduser().resolve()
     image_dir = Path(args.image_dir).expanduser().resolve()
     output_dir = (Path(args.output_dir).expanduser().resolve() if args.output_dir
-                  else checkpoint.parent / "val_eval" / image_dir.name)
+                  else checkpoint.parent / "val_eval" / f"{image_dir.parent.name}_{image_dir.name}")
     output_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
     amp = device.type == "cuda"

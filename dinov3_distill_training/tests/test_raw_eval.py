@@ -121,6 +121,15 @@ class RawEvalTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "trained at frame_size"):
             self.run_main("--frame-size", "256", "144", "--visuals", "0")
 
+    def test_default_output_dir_names_the_parent_folder(self):
+        argv = ["evaluate_raw_student.py", "--checkpoint", str(self.raw), "--image-dir", str(self.root / "val"),
+                "--teacher-weights", "unused", "--dinov3-repo", "unused", "--num-workers", "0", "--visuals", "0",
+                "--device", "cpu"]
+        with mock.patch.object(sys, "argv", argv), \
+                mock.patch.object(evaluator, "load_teacher", return_value=StubTeacher().eval()):
+            evaluator.main()
+        self.assertTrue((self.root / "val_eval" / f"{self.root.name}_val" / "summary.json").is_file())
+
     def test_wrong_input_modes_are_refused(self):
         with self.assertRaisesRegex(ValueError, "expected raw_bayer"):
             evaluator.load_student(self.rgb, "raw_bayer", 0, torch.device("cpu"))
