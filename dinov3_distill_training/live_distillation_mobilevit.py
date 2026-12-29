@@ -1223,7 +1223,10 @@ def live_distillation(
         shuffle=True,
         num_workers=8,
         pin_memory=True,
+        drop_last=True,  # a last batch of a few frames gives a noisy full-size step
     )
+    if len(dataloader) == 0:
+        raise ValueError(f"{len(dataset)} images under {image_dir} do not fill one batch of {batch_size}")
     scaler = torch.amp.GradScaler("cuda", enabled=amp_enabled)
 
     if resume_from and init_from:

@@ -1,5 +1,6 @@
 """Run from dinov3_distill_training/: python3 -m unittest tests.test_raw_bayer_mode"""
 
+import json
 import sys
 import tempfile
 import unittest
@@ -107,7 +108,7 @@ class RawBayerModeTest(unittest.TestCase):
 
     def test_train_save_and_resume(self):
         rng = np.random.default_rng(0)
-        for index in range(4):
+        for index in range(5):
             write_frame(self.folder / f"frames/{index}.png", rng.integers(0, 255, (180, 320, 3), dtype=np.uint8))
         weights = self.folder / "teacher.pth"
         torch.save(StubTeacher().state_dict(), weights)
@@ -117,8 +118,12 @@ class RawBayerModeTest(unittest.TestCase):
         with mock.patch.object(trainer.torch.hub, "load", lambda *_, **__: StubTeacher()):
             trainer.live_distillation(**run, epochs=1)
             trainer.live_distillation(**run, epochs=2, resume_from="auto")
+            with self.assertRaisesRegex(ValueError, "do not fill one batch of 8"):
+                trainer.live_distillation(**{**run, "batch_size": 8}, epochs=3, resume_from="auto")
             with self.assertRaisesRegex(ValueError, "preprocessing contract"):
                 trainer.live_distillation(**{**run, "student_mean": (0.3, 0.4, 0.4, 0.2)}, epochs=3, resume_from="auto")
+        resolved = json.loads((self.folder / "run/training_config_resolved.json").read_text())
+        self.assertEqual(resolved["runtime"]["dataloader_batches"], 2)  # the fifth frame's batch of one is dropped
         saved = torch.load(trainer.get_latest_checkpoint(run["checkpoint_dir"]), weights_only=False)
         self.assertEqual((saved["epoch"], saved["in_channels"], saved["input_mode"]), (2, 4, "raw_bayer"))
         self.assertEqual(saved["sensor_profile"]["black_level"], 200)
