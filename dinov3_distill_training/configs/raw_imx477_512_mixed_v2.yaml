@@ -1,0 +1,32 @@
+run_name: raw_imx477_512_mixed_v2
+description: DINOv3 sees the colour frame, the student sees the same frame unprocessed to the IMX477's 10-bit Bayer raw.
+notes: >-
+  image_dir holds hard links, 78737 frames: bxlog_1080p is the 20261 1920x1080 frames of eight 2026-12-18 .bxlog
+  recordings (mission_workflow_3 and limpet_sideways_movement held out, the latter in RAW_RGB_FRAMES/val_objects),
+  beex_720p every 10th 1280x720 frame (28588) of the 28 FLS_UPDATED_Rosbags .beex train recordings
+  (shipwreck_recording, Diffuser_exploration_encircle and pipeline_2_reverse_Jurong held out), rgb_512 at most 550
+  evenly spaced 512x512 frames per customer folder of RGB_FRAMES/FRAMES (29888), the RGB student's data, added for
+  object variety. Each frame is resized to the profile's frame_size of 1920x1080 first. student_mean and student_std
+  come from 600 of the frames, from scripts/verify_unprocessing.py --sensor imx477 --student-size 512, which passed
+  (PSNR min 31.0 dB, median 48.1 dB). Same start as raw_imx477_512_mixed (epoch 6 is the comparison point).
+
+paths:
+  image_dir: /workspace/home/beex-dgx/DATASETS/RAW_RGB_FRAMES/train_mixed_v2
+  weights: /workspace/home/beex-dgx/ML_VIT_TRAINING/vit_training/dinov3_BeeX/weights/dinov3_vitl16_pretrain_lvd1689m-8aa4cbdd.pth
+  dinov3_repo: /workspace/home/beex-dgx/ML_VIT_TRAINING/vit_training/dinov3_BeeX/dinov3/
+  checkpoint_dir: checkpoints_raw_imx477_512_mixed_v2
+  init_from: /workspace/home/beex-dgx/ML_VIT_TRAINING/vit_training/dinov3_BeeX/dinov3_distill_training/checkpoints_RGB_512_from_448/student_mobilevit_2M_Dinov3_based_epoch0002.pth
+  resume_from: ""
+
+training:
+  image_size: 512
+  batch_size: 96
+  epochs: 10
+  lr: 0.0001
+  checkpoint_every: 1
+
+input:
+  input_mode: raw_bayer
+  sensor_profile: imx477
+  student_mean: [0.2131, 0.4046, 0.4045, 0.3131]
+  student_std: [0.0509, 0.0806, 0.0807, 0.0810]
