@@ -2,10 +2,10 @@
 """Split evaluate_raw_student.py scores by how much structure each frame has, to separate plain water from objects.
 
     python3 structure_breakdown.py \
-        --eval-dir checkpoints_raw_imx477_512_mixed/val_eval/val checkpoints_raw_imx477_512_gpu/val_eval/beex_720p_e20 \
-        --output-dir structure_breakdown/beex_720p
+        --eval-dir checkpoints_raw_imx477_512_mixed_v2/val_eval/bxlog_1080p_e10 <another evaluation of the same frames> \
+        --output-dir checkpoints_raw_imx477_512_mixed_v2/val_eval/structure_bxlog_1080p
 
-Every evaluation must have scored the same frames (same --image-dir and --max-images). The structure score is the
+Every evaluation must have scored the same frames (same frames under --image-dir, same --max-images). The structure score is the
 mean gradient magnitude of the blurred grayscale frame: plain water is smooth, objects and seabed have edges. Frames
 are split into quintiles of that score, and each quintile gets a sheet of sample frames to check what it holds.
 """
@@ -67,13 +67,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--eval-dir", type=Path, nargs="+", required=True, help="evaluate_raw_student.py outputs")
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--image-dir", type=Path, default=None, help="Default: the image_dir in summary.json")
+    parser.add_argument("--image-dir", type=Path, default=None,
+                        help="Where the frames are now. Default: the image_dir in the first summary.json")
     parser.add_argument("--workers", type=int, default=8)
     args = parser.parse_args()
 
     evals = [load_eval(folder) for folder in args.eval_dir]
-    if len({image_dir for _, image_dir, _ in evals}) > 1:
-        raise ValueError(f"The evaluations used different image dirs: {sorted({d for _, d, _ in evals})}")
     if len({frozenset(losses) for _, _, losses in evals}) > 1:
         raise ValueError("The evaluations scored different frames; use the same --image-dir and --max-images")
     image_dir = args.image_dir or Path(evals[0][1])

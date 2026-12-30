@@ -24,7 +24,7 @@ SIZE = 64
 PROFILE = trainer.load_profile("imx477")
 
 
-def save_student(path, input_mode, profile=PROFILE):
+def save_student(path, input_mode):
     channels = 4 if input_mode == "raw_bayer" else 3
     torch.manual_seed(channels)
     model = trainer.mobilevit_s_distill(image_size=(SIZE, SIZE), in_channels=channels)
@@ -36,7 +36,7 @@ def save_student(path, input_mode, profile=PROFILE):
         "train_img_size": SIZE,
         "in_channels": channels,
         "student_normalization": {"mean": [0.3] * channels, "std": [0.1] * channels},
-        "sensor_profile": asdict(profile) if input_mode == "raw_bayer" else None,
+        "sensor_profile": asdict(PROFILE) if input_mode == "raw_bayer" else None,
         "preprocessing_contract": "test",
     }, path)
     return path
@@ -110,16 +110,6 @@ class RawEvalTest(unittest.TestCase):
 
     def test_max_images_takes_an_evenly_spaced_subset(self):
         self.assertEqual(self.run_main("--max-images", "2", "--visuals", "0")["frames"], 2)
-
-    def test_frame_size_is_only_for_checkpoints_saved_without_one(self):
-        old = save_student(self.root / "old.pth", "raw_bayer", replace(PROFILE, frame_size=None))
-        self.assertEqual(self.run_main("--visuals", "0", checkpoint=old)["frames"], 3)
-        with self.assertRaisesRegex(ValueError, "at least 128"):
-            self.run_main("--frame-size", "100", "100", "--visuals", "0", checkpoint=old)
-        self.assertEqual(self.run_main("--frame-size", "256", "144", "--visuals", "0", checkpoint=old)["frames"], 3)
-        self.assertEqual(self.run_main("--frame-size", "1920", "1080", "--visuals", "0")["frames"], 3)
-        with self.assertRaisesRegex(ValueError, "trained at frame_size"):
-            self.run_main("--frame-size", "256", "144", "--visuals", "0")
 
     def test_default_output_dir_names_the_parent_folder(self):
         argv = ["evaluate_raw_student.py", "--checkpoint", str(self.raw), "--image-dir", str(self.root / "val"),

@@ -2,13 +2,15 @@ run_name: raw_imx477_512_mixed_v2
 description: DINOv3 sees the colour frame, the student sees the same frame unprocessed to the IMX477's 10-bit Bayer raw.
 notes: >-
   image_dir holds hard links, 78737 frames: bxlog_1080p is the 20261 1920x1080 frames of eight 2026-12-18 .bxlog
-  recordings (mission_workflow_3 and limpet_sideways_movement held out, the latter in RAW_RGB_FRAMES/val_objects),
-  beex_720p every 10th 1280x720 frame (28588) of the 28 FLS_UPDATED_Rosbags .beex train recordings
-  (shipwreck_recording, Diffuser_exploration_encircle and pipeline_2_reverse_Jurong held out), rgb_512 at most 550
-  evenly spaced 512x512 frames per customer folder of RGB_FRAMES/FRAMES (29888), the RGB student's data, added for
-  object variety. Each frame is resized to the profile's frame_size of 1920x1080 first. student_mean and student_std
-  come from 600 of the frames, from scripts/verify_unprocessing.py --sensor imx477 --student-size 512, which passed
-  (PSNR min 31.0 dB, median 48.1 dB). Same start as raw_imx477_512_mixed (epoch 6 is the comparison point).
+  recordings (beex_and_bxlogs/bxlog_2026-12-18_limpet_shoebox_mission; mission_workflow_3 and
+  limpet_sideways_movement held out, in RAW_RGB_FRAMES/val/bxlog_1080p and val/objects), beex_720p every 10th
+  1280x720 frame (28588) of the 28 .beex train recordings of beex_and_bxlogs/beex_2025-10_to_12_fls_camera
+  (shipwreck_recording, Diffuser_exploration_encircle and pipeline_2_reverse_Jurong held out, in val/beex_720p),
+  rgb_512 at most 550 evenly spaced 512x512 frames per customer folder of RGB_FRAMES/FRAMES (29888), the RGB
+  student's data, added for object variety. Each frame is resized to the profile's frame_size of 1920x1080 first.
+  student_mean and student_std come from 600 of the frames, from scripts/verify_unprocessing.py --sensor imx477
+  --student-size 512, which passed (PSNR min 31.0 dB, median 48.1 dB). Batch 96 left too little memory on the DGX
+  Spark; the run was trained at 48.
 
 paths:
   image_dir: /workspace/home/beex-dgx/DATASETS/RAW_RGB_FRAMES/train_mixed_v2
@@ -20,7 +22,7 @@ paths:
 
 training:
   image_size: 512
-  batch_size: 96
+  batch_size: 48
   epochs: 10
   lr: 0.0001
   checkpoint_every: 1

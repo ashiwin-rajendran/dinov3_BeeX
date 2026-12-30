@@ -6,9 +6,9 @@ and checkpoints see identical inputs. The RGB student gets the teacher's colour 
 the training ones: squared error summed over the 1024 features, and 1 - cosine, each averaged over the patch grid.
 
     python3 evaluate_raw_student.py \
-        --checkpoint checkpoints_raw_imx477_512_gpu/student_mobilevit_2M_Dinov3_based_epoch0020.pth \
+        --checkpoint checkpoints_raw_imx477_512_mixed_v2/student_mobilevit_2M_Dinov3_based_epoch0010.pth \
         --rgb-checkpoint checkpoints_RGB_512_from_448/student_mobilevit_2M_Dinov3_based_epoch0002.pth \
-        --image-dir /workspace/home/beex-dgx/DATASETS/RAW_RGB_FRAMES/frames/val \
+        --image-dir /workspace/home/beex-dgx/DATASETS/RAW_RGB_FRAMES/val/bxlog_1080p \
         --teacher-weights ../weights/dinov3_vitl16_pretrain_lvd1689m-8aa4cbdd.pth --dinov3-repo ../dinov3
 """
 
@@ -18,7 +18,6 @@ import argparse
 import csv
 import json
 import math
-from dataclasses import replace
 from pathlib import Path
 
 import matplotlib
@@ -59,12 +58,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--visuals", type=int, default=8, help="Evenly spaced frames drawn as comparison figures")
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--device", default="", help="Default: cuda when available, otherwise cpu")
-    parser.add_argument("--frame-size", type=int, nargs=2, metavar=("WIDTH", "HEIGHT"),
-                        help="For a checkpoint saved without a frame_size: resize every frame to this first")
-    args = parser.parse_args()
-    if args.frame_size and not all(value > 0 and value % 2 == 0 for value in args.frame_size):
-        parser.error("--frame-size needs two even positive numbers")
-    return args
+    return parser.parse_args()
 
 
 class HeldOutFrames(Dataset):
@@ -176,10 +170,6 @@ def main():
     raw_model, raw_ckpt, (raw_mean, raw_std) = load_student(checkpoint, "raw_bayer", 0, device)
     image_size = int(raw_ckpt["train_img_size"])
     profile = SensorProfile(**raw_ckpt["sensor_profile"])
-    if args.frame_size:
-        if profile.frame_size is not None and list(args.frame_size) != list(profile.frame_size):
-            raise ValueError(f"{checkpoint} was trained at frame_size {profile.frame_size}; drop --frame-size")
-        profile = replace(profile, frame_size=list(args.frame_size))
     students = {"raw": (raw_model, raw_mean, raw_std)}
     if args.rgb_checkpoint:
         rgb_model, _, (rgb_mean, rgb_std) = load_student(
